@@ -29,6 +29,7 @@ let serverTimeOffsetMs = 0
 let countdownIntervalId = null
 const countdownRefreshKeys = new Set()
 const tipSaveQueues = new Map()
+const PLAYER_SESSION_STORAGE_KEY = "tipovacka_player_session_v1"
 
 // Prednastavené tímy pre výber pri pridávaní zápasu.
 const TEAMS = [
@@ -60,6 +61,8 @@ const rpc = async (functionName, parameters = {}) => {
 
 const chooseMatchName = () => {
     return new Promise(resolve => {
+        const OTHER_TEAM_VALUE = "__OTHER_TEAM__"
+
         const overlay = document.createElement("div")
         overlay.className = "team-picker-overlay"
 
@@ -73,29 +76,54 @@ const chooseMatchName = () => {
         title.id = "team-picker-title"
         title.textContent = "Vyber tímy"
 
-        const homeLabel = document.createElement("label")
-        homeLabel.textContent = "Domáci tím"
+        const createTeamField = (labelText, placeholder) => {
+            const label = document.createElement("label")
+            label.textContent = labelText
 
-        const homeSelect = document.createElement("select")
-        homeSelect.innerHTML = '<option value="">-- vyber domáci tím --</option>'
+            const select = document.createElement("select")
+            select.innerHTML = '<option value="">-- vyber tím --</option>'
 
-        const awayLabel = document.createElement("label")
-        awayLabel.textContent = "Hosťujúci tím"
+            TEAMS.forEach(team => {
+                const option = document.createElement("option")
+                option.value = team
+                option.textContent = team
+                select.appendChild(option)
+            })
 
-        const awaySelect = document.createElement("select")
-        awaySelect.innerHTML = '<option value="">-- vyber hosťujúci tím --</option>'
+            const otherOption = document.createElement("option")
+            otherOption.value = OTHER_TEAM_VALUE
+            otherOption.textContent = "Iný tím…"
+            select.appendChild(otherOption)
 
-        TEAMS.forEach(team => {
-            const homeOption = document.createElement("option")
-            homeOption.value = team
-            homeOption.textContent = team
-            homeSelect.appendChild(homeOption)
+            const customInput = document.createElement("input")
+            customInput.type = "text"
+            customInput.className = "custom-team-input"
+            customInput.placeholder = placeholder
+            customInput.hidden = true
 
-            const awayOption = document.createElement("option")
-            awayOption.value = team
-            awayOption.textContent = team
-            awaySelect.appendChild(awayOption)
-        })
+            select.addEventListener("change", () => {
+                const useCustom = select.value === OTHER_TEAM_VALUE
+                customInput.hidden = !useCustom
+
+                if (!useCustom) {
+                    customInput.value = ""
+                } else {
+                    requestAnimationFrame(() => customInput.focus())
+                }
+            })
+
+            label.append(select, customInput)
+            return { label, select, customInput }
+        }
+
+        const homeField = createTeamField(
+            "Domáci tím",
+            "Zadaj názov domáceho tímu"
+        )
+        const awayField = createTeamField(
+            "Hosťujúci tím",
+            "Zadaj názov hosťujúceho tímu"
+        )
 
         const errorText = document.createElement("p")
         errorText.className = "team-picker-error"
@@ -122,19 +150,29 @@ const chooseMatchName = () => {
             if (event.key === "Escape") close(null)
         }
 
+        const getTeamName = field => {
+            if (field.select.value === OTHER_TEAM_VALUE) {
+                return field.customInput.value.trim()
+            }
+
+            return field.select.value.trim()
+        }
+
         cancelButton.addEventListener("click", () => close(null))
 
         addButton.addEventListener("click", () => {
-            const homeTeam = homeSelect.value
-            const awayTeam = awaySelect.value
+            const homeTeam = getTeamName(homeField)
+            const awayTeam = getTeamName(awayField)
 
             if (!homeTeam || !awayTeam) {
-                errorText.textContent = "Vyber domáci aj hosťujúci tím."
+                errorText.textContent =
+                    "Vyber oba tímy alebo zadaj názov pri možnosti Iný tím."
                 return
             }
 
-            if (homeTeam === awayTeam) {
-                errorText.textContent = "Domáci a hosťujúci tím nemôžu byť rovnaké."
+            if (homeTeam.localeCompare(awayTeam, "sk", { sensitivity: "base" }) === 0) {
+                errorText.textContent =
+                    "Domáci a hosťujúci tím nemôžu byť rovnaké."
                 return
             }
 
@@ -147,14 +185,18 @@ const chooseMatchName = () => {
 
         document.addEventListener("keydown", handleEscape)
 
-        homeLabel.appendChild(homeSelect)
-        awayLabel.appendChild(awaySelect)
         actions.append(cancelButton, addButton)
-        modal.append(title, homeLabel, awayLabel, errorText, actions)
+        modal.append(
+            title,
+            homeField.label,
+            awayField.label,
+            errorText,
+            actions
+        )
         overlay.appendChild(modal)
         document.body.appendChild(overlay)
 
-        homeSelect.focus()
+        homeField.select.focus()
     })
 }
 
@@ -199,6 +241,62 @@ const getErrorMessage = (error, fallback) => {
     return error.message || error.details || fallback
 }
 
+const saveStoredPlayerSession = player => {
+    if (!player?.id || !player?.authToken) return
+
+    localStorage.setItem(
+        PLAYER_SESSION_STORAGE_KEY,
+        JSON.stringify({
+            id: Number(player.id),
+            name: player.name,
+            color: player.color,
+            sessionToken: player.authToken
+        })
+    )
+}
+
+const clearStoredPlayerSession = () => {
+    localStorage.removeItem(PLAYER_SESSION_STORAGE_KEY)
+}
+
+const restoreStoredPlayerSession = async () => {
+    const rawSession = localStorage.getItem(PLAYER_SESSION_STORAGE_KEY)
+    if (!rawSession) return false
+
+    try {
+        const storedSession = JSON.parse(rawSession)
+
+        if (!storedSession?.id || !storedSession?.sessionToken) {
+            clearStoredPlayerSession()
+            return false
+        }
+
+        const player = await rpc("resume_player_session", {
+            p_player_id: Number(storedSession.id),
+            p_session_token: storedSession.sessionToken
+        })
+
+        loggedPlayer = {
+            id: Number(player.id),
+            name: player.name,
+            color: player.color,
+            authToken: storedSession.sessionToken
+        }
+
+        isAdmin = false
+        adminPinSession = null
+        openedPlayers[loggedPlayer.id] = true
+        saveStoredPlayerSession(loggedPlayer)
+
+        return true
+    } catch (error) {
+        console.warn("Uložené prihlásenie už nie je platné:", error)
+        clearStoredPlayerSession()
+        loggedPlayer = null
+        return false
+    }
+}
+
 const setLoading = (loading) => {
     isLoading = loading
 
@@ -222,6 +320,141 @@ const isRoundClosed = (round) => {
     }
 
     return Boolean(round.is_closed) || hasDeadlinePassed(round)
+}
+
+const getRoundResultProgress = round => {
+    const matches = round.matches || []
+    const completed = matches.filter(match => {
+        return match.result_home !== null && match.result_away !== null
+    }).length
+
+    return {
+        completed,
+        total: matches.length
+    }
+}
+
+const getRoundLifecycle = round => {
+    const closed = isRoundClosed(round)
+    const manuallyClosed = Boolean(round.is_closed)
+    const { completed, total } = getRoundResultProgress(round)
+
+    if (!closed) {
+        return {
+            key: "open",
+            label: "🟢 Tipovanie otvorené"
+        }
+    }
+
+    if (total > 0 && completed === total) {
+        return {
+            key: "complete",
+            label: `✓ Kolo ukončené • ${completed}/${total} výsledkov`
+        }
+    }
+
+    if (completed > 0) {
+        return {
+            key: "waiting",
+            label: `⚽ Čaká sa na výsledky • ${completed}/${total}`
+        }
+    }
+
+    return {
+        key: "closed",
+        label: manuallyClosed
+            ? "🔒 Tipovanie ukončené adminom"
+            : "🔒 Tipovanie ukončené"
+    }
+}
+
+const getCurrentTipRound = () => {
+    const openRounds = rounds
+        .filter(round => !isRoundClosed(round) && round.deadline)
+        .sort((a, b) => {
+            return new Date(a.deadline).getTime() - new Date(b.deadline).getTime()
+        })
+
+    return openRounds[0] || null
+}
+
+const getLastClosedRound = () => {
+    const now = getCurrentServerTimeMs()
+    const closedRounds = rounds.filter(round => isRoundClosed(round))
+
+    if (closedRounds.length === 0) return null
+
+    const pastClosedRounds = closedRounds.filter(round => {
+        if (!round.deadline) return true
+        return new Date(round.deadline).getTime() <= now
+    })
+
+    const pool = pastClosedRounds.length > 0
+        ? pastClosedRounds
+        : closedRounds
+
+    return [...pool].sort((a, b) => {
+        const aTime = a.deadline ? new Date(a.deadline).getTime() : 0
+        const bTime = b.deadline ? new Date(b.deadline).getTime() : 0
+        return bTime - aTime
+    })[0] || null
+}
+
+const getDefaultOpenRoundId = () => {
+    return getCurrentTipRound()?.id ?? getLastClosedRound()?.id ?? null
+}
+
+const openAndScrollToRound = roundId => {
+    if (roundId === null || roundId === undefined) return
+
+    openedRounds[roundId] = true
+
+    const roundCard = document.querySelector(
+        `.round-card[data-round-id="${roundId}"]`
+    )
+
+    if (!roundCard) return
+
+    const tableScroll = roundCard.querySelector(".table-scroll")
+    const toggleButton = roundCard.querySelector(".round-toggle-button")
+
+    if (tableScroll) tableScroll.hidden = false
+    if (toggleButton) toggleButton.textContent = "Skryť"
+
+    roundCard.scrollIntoView({
+        behavior: "smooth",
+        block: "start"
+    })
+}
+
+const updateNavigationState = () => {
+    const lastRoundButton = document.querySelector("#btn-last-round")
+    const currentTipButton = document.querySelector("#btn-current-tip")
+    const floatingButton = document.querySelector("#btn-current-tip-floating")
+
+    const lastRound = getLastClosedRound()
+    const currentRound = getCurrentTipRound()
+
+    if (lastRoundButton) {
+        lastRoundButton.disabled = !lastRound
+        lastRoundButton.title = lastRound
+            ? `Prejsť na ${lastRound.name}`
+            : "Zatiaľ nie je ukončené žiadne kolo."
+    }
+
+    if (currentTipButton) {
+        currentTipButton.disabled = !currentRound
+        currentTipButton.title = currentRound
+            ? `Prejsť na ${currentRound.name}`
+            : "Momentálne nie je otvorené žiadne tipovanie."
+    }
+
+    if (floatingButton) {
+        floatingButton.hidden = !currentRound
+        floatingButton.title = currentRound
+            ? `Prejsť na ${currentRound.name}`
+            : "Prejsť na aktuálne tipovanie"
+    }
 }
 
 const getCurrentServerTimeMs = () => {
@@ -379,6 +612,110 @@ const chooseDeadline = currentDeadline => {
         document.body.appendChild(overlay)
 
         input.focus()
+    })
+}
+
+
+const chooseNewRound = () => {
+    return new Promise(resolve => {
+        const overlay = document.createElement("div")
+        overlay.className = "team-picker-overlay"
+
+        const modal = document.createElement("div")
+        modal.className = "team-picker-modal add-round-modal"
+        modal.setAttribute("role", "dialog")
+        modal.setAttribute("aria-modal", "true")
+        modal.setAttribute("aria-labelledby", "add-round-title")
+
+        const title = document.createElement("h3")
+        title.id = "add-round-title"
+        title.textContent = "Pridaj nové kolo!"
+
+        const nameLabel = document.createElement("label")
+        nameLabel.textContent = "Názov kola"
+
+        const nameInput = document.createElement("input")
+        nameInput.type = "text"
+        nameInput.placeholder = "Napr. 7. kolo alebo Slovenský pohár"
+        nameInput.autocomplete = "off"
+        nameLabel.appendChild(nameInput)
+
+        const deadlineLabel = document.createElement("label")
+        deadlineLabel.textContent = "Zadaj dátum a čas uzávierky tipov"
+
+        const deadlineInput = document.createElement("input")
+        deadlineInput.type = "datetime-local"
+        deadlineLabel.appendChild(deadlineInput)
+
+        const errorText = document.createElement("p")
+        errorText.className = "team-picker-error"
+        errorText.setAttribute("aria-live", "polite")
+
+        const actions = document.createElement("div")
+        actions.className = "team-picker-actions add-round-actions"
+
+        const cancelButton = document.createElement("button")
+        cancelButton.type = "button"
+        cancelButton.textContent = "Zrušiť"
+
+        const addButton = document.createElement("button")
+        addButton.type = "button"
+        addButton.className = "btn-add-round btn-add-round-confirm"
+        addButton.textContent = "Pridať kolo"
+
+        const close = value => {
+            document.removeEventListener("keydown", handleEscape)
+            overlay.remove()
+            resolve(value)
+        }
+
+        const handleEscape = event => {
+            if (event.key === "Escape") close(null)
+        }
+
+        cancelButton.addEventListener("click", () => close(null))
+
+        addButton.addEventListener("click", () => {
+            const name = nameInput.value.trim()
+            const deadline = deadlineInput.value
+
+            if (!name || !deadline) {
+                errorText.textContent =
+                    "Vyplň názov kola aj dátum a čas uzávierky tipov."
+                return
+            }
+
+            const parsedDeadline = new Date(deadline)
+
+            if (Number.isNaN(parsedDeadline.getTime())) {
+                errorText.textContent = "Zadaj platný dátum a čas uzávierky."
+                return
+            }
+
+            close({
+                name,
+                deadline: parsedDeadline.toISOString()
+            })
+        })
+
+        overlay.addEventListener("click", event => {
+            if (event.target === overlay) close(null)
+        })
+
+        document.addEventListener("keydown", handleEscape)
+
+        actions.append(cancelButton, addButton)
+        modal.append(
+            title,
+            nameLabel,
+            deadlineLabel,
+            errorText,
+            actions
+        )
+        overlay.appendChild(modal)
+        document.body.appendChild(overlay)
+
+        nameInput.focus()
     })
 }
 
@@ -565,6 +902,91 @@ const getRoundPoints = (round, playerId) => {
     })
 
     return total
+}
+
+const getRoundTrnavaPoints = (round, playerId) => {
+    if (!isRoundClosed(round)) return 0
+
+    let total = 0
+
+    ;(round.matches || []).forEach(match => {
+        const matchName = String(match.name || "").toLocaleLowerCase("sk")
+        if (!matchName.includes("trnava")) return
+        if (match.result_home === null || match.result_away === null) return
+
+        const tip = getTip(match, playerId)
+        if (!tip) return
+
+        total += calculateMatchPoints(
+            {
+                home: Number(match.result_home),
+                away: Number(match.result_away)
+            },
+            {
+                home: Number(tip.home),
+                away: Number(tip.away)
+            }
+        )
+    })
+
+    return total
+}
+
+const getRoundExactTenPointTips = (round, playerId) => {
+    if (!isRoundClosed(round)) return 0
+
+    let exactTips = 0
+
+    ;(round.matches || []).forEach(match => {
+        if (match.result_home === null || match.result_away === null) return
+
+        const tip = getTip(match, playerId)
+        if (!tip) return
+
+        const points = calculateMatchPoints(
+            {
+                home: Number(match.result_home),
+                away: Number(match.result_away)
+            },
+            {
+                home: Number(tip.home),
+                away: Number(tip.away)
+            }
+        )
+
+        if (points === 10) exactTips += 1
+    })
+
+    return exactTips
+}
+
+const getRoundStandings = roundIndex => {
+    const round = rounds[roundIndex]
+    if (!round) return []
+
+    return players
+        .map(player => ({
+            ...player,
+            roundPoints: getRoundPoints(round, player.id),
+            roundTrnavaPoints: getRoundTrnavaPoints(round, player.id),
+            roundExactTenPointTips: getRoundExactTenPointTips(round, player.id),
+            cumulativePoints: countPlayerPointsThroughRound(player.id, roundIndex)
+        }))
+        .sort((a, b) => {
+            if (b.roundPoints !== a.roundPoints) {
+                return b.roundPoints - a.roundPoints
+            }
+
+            if (b.roundTrnavaPoints !== a.roundTrnavaPoints) {
+                return b.roundTrnavaPoints - a.roundTrnavaPoints
+            }
+
+            if (b.roundExactTenPointTips !== a.roundExactTenPointTips) {
+                return b.roundExactTenPointTips - a.roundExactTenPointTips
+            }
+
+            return a.name.localeCompare(b.name, "sk")
+        })
 }
 
 // T-B1: body získané v zápasoch, ktorých názov obsahuje „Trnava“.
@@ -798,7 +1220,7 @@ const updateControlsVisibility = () => {
 const loadGameData = async () => {
     const data = await rpc("get_game_data", {
         p_player_id: loggedPlayer?.id ?? null,
-        p_pin: loggedPlayer?.pin ?? null
+        p_pin: loggedPlayer?.authToken ?? null
     })
 
     if (data?.server_now) {
@@ -939,7 +1361,7 @@ const saveTip = (matchId, home, away, statusElement = null) => {
             try {
                 await rpc("save_tip", {
                     p_player_id: loggedPlayer.id,
-                    p_pin: loggedPlayer.pin,
+                    p_pin: loggedPlayer.authToken,
                     p_match_id: matchId,
                     p_home: Number(home),
                     p_away: Number(away)
@@ -1026,6 +1448,17 @@ const saveResult = async (matchId, home, away) => {
 
     if (home === "" || away === "") return
 
+    const parentRound = rounds.find(round => {
+        return (round.matches || []).some(
+            match => Number(match.id) === Number(matchId)
+        )
+    })
+
+    if (parentRound && !isRoundClosed(parentRound)) {
+        alert("Reálny výsledok je možné zadať až po uzávierke tipovania.")
+        return
+    }
+
     try {
         if (isAdmin) {
             await rpc("save_result", {
@@ -1037,7 +1470,7 @@ const saveResult = async (matchId, home, away) => {
         } else {
             await rpc("player_save_result", {
                 p_player_id: loggedPlayer.id,
-                p_pin: loggedPlayer.pin,
+                p_pin: loggedPlayer.authToken,
                 p_match_id: matchId,
                 p_home: Number(home),
                 p_away: Number(away)
@@ -1060,10 +1493,11 @@ const renderRoundsTable = () => {
     tableRound.innerHTML = ""
 
     const roundPlayers = getRoundDisplayPlayers()
+    const defaultOpenRoundId = getDefaultOpenRoundId()
 
-    rounds.forEach((round, roundIndex) => {
+    rounds.forEach(round => {
         const roundWrapper = document.createElement("section")
-        roundWrapper.className = "round-card"
+        roundWrapper.className = "round-card anchor-section"
         roundWrapper.dataset.roundId = String(round.id)
 
         const title = document.createElement("h2")
@@ -1072,26 +1506,17 @@ const renderRoundsTable = () => {
         const deadlinePassed = hasDeadlinePassed(round)
         const manuallyClosed = Boolean(round.is_closed)
         const roundClosed = isRoundClosed(round)
+        const showResults = roundClosed
+        const lifecycle = getRoundLifecycle(round)
 
         const deadlineText = document.createElement("p")
-        deadlineText.className = roundClosed
-            ? "round-status round-status-closed"
-            : "round-status round-status-open"
+        deadlineText.className = `round-status round-status-${lifecycle.key}`
 
         const plannedTime = round.deadline
             ? new Date(round.deadline).toLocaleString("sk-SK")
             : "nezadaná"
 
-        if (manuallyClosed) {
-            deadlineText.textContent =
-                `Tipovanie: UZAVRETÉ ADMINOM | Uzávierka: ${plannedTime}`
-        } else if (deadlinePassed) {
-            deadlineText.textContent =
-                `Tipovanie: UZAVRETÉ ČASOM | Uzávierka: ${plannedTime}`
-        } else {
-            deadlineText.textContent =
-                `Tipovanie: OTVORENÉ | Uzávierka: ${plannedTime}`
-        }
+        deadlineText.textContent = `${lifecycle.label} | Uzávierka: ${plannedTime}`
 
         const countdownText = document.createElement("p")
         countdownText.className = "round-countdown"
@@ -1121,10 +1546,7 @@ const renderRoundsTable = () => {
             if (total > 0 && missing === 0) {
                 tipProgressText.textContent =
                     `✓ Natipované: ${saved} / ${total}`
-
-                tipProgressText.classList.add(
-                    "tip-progress-complete"
-                )
+                tipProgressText.classList.add("tip-progress-complete")
             } else {
                 tipProgressText.textContent =
                     `Natipované: ${saved} / ${total} • chýba ${missing}`
@@ -1134,9 +1556,11 @@ const renderRoundsTable = () => {
         }
 
         const toggleButton = document.createElement("button")
-        toggleButton.textContent = "Skryť"
+        toggleButton.type = "button"
+        toggleButton.className = "round-toggle-button"
 
         const addMatchButton = document.createElement("button")
+        addMatchButton.type = "button"
         addMatchButton.textContent = "Pridať zápas"
         addMatchButton.hidden = !isAdmin && !loggedPlayer
 
@@ -1154,12 +1578,13 @@ const renderRoundsTable = () => {
                 } else {
                     await rpc("player_add_match", {
                         p_player_id: loggedPlayer.id,
-                        p_pin: loggedPlayer.pin,
+                        p_pin: loggedPlayer.authToken,
                         p_round_id: round.id,
                         p_name: matchName
                     })
                 }
 
+                openedRounds[round.id] = true
                 await refreshAllData()
             } catch (error) {
                 console.error("Pridanie zápasu zlyhalo:", error)
@@ -1168,6 +1593,7 @@ const renderRoundsTable = () => {
         })
 
         const changeDeadlineButton = document.createElement("button")
+        changeDeadlineButton.type = "button"
         changeDeadlineButton.textContent = "Zmeniť uzávierku"
         changeDeadlineButton.hidden = !isAdmin
 
@@ -1195,6 +1621,7 @@ const renderRoundsTable = () => {
         })
 
         const closeRoundButton = document.createElement("button")
+        closeRoundButton.type = "button"
         closeRoundButton.hidden = !isAdmin || (deadlinePassed && !manuallyClosed)
         closeRoundButton.textContent = manuallyClosed
             ? "Znovu otvoriť tipovanie"
@@ -1241,6 +1668,7 @@ const renderRoundsTable = () => {
         })
 
         const deleteRoundButton = document.createElement("button")
+        deleteRoundButton.type = "button"
         deleteRoundButton.textContent = "Odstrániť kolo"
         deleteRoundButton.hidden = !isAdmin
 
@@ -1273,7 +1701,7 @@ const renderRoundsTable = () => {
 
         const isRoundOpen = hasSavedRoundState
             ? openedRounds[round.id]
-            : roundIndex === rounds.length - 1
+            : Number(round.id) === Number(defaultOpenRoundId)
 
         tableScroll.hidden = !isRoundOpen
         toggleButton.textContent = isRoundOpen ? "Skryť" : "Zobraziť"
@@ -1294,23 +1722,25 @@ const renderRoundsTable = () => {
         matchHeader.textContent = "Zápas"
         matchHeader.rowSpan = 2
         matchHeader.classList.add("sticky-match-column")
+        firstHeaderRow.appendChild(matchHeader)
 
-        const resultHeader = document.createElement("th")
-        resultHeader.rowSpan = 2
-        resultHeader.classList.add("sticky-result-column")
+        if (showResults) {
+            const resultHeader = document.createElement("th")
+            resultHeader.rowSpan = 2
+            resultHeader.classList.add("sticky-result-column")
 
-        const resultHeaderTitle = document.createElement("span")
-        resultHeaderTitle.className = "result-header-title"
-        resultHeaderTitle.textContent = "Výsledok"
+            const resultHeaderTitle = document.createElement("span")
+            resultHeaderTitle.className = "result-header-title"
+            resultHeaderTitle.textContent = "Výsledok"
 
-        const resultWarning = document.createElement("small")
-        resultWarning.className = "result-warning"
-        resultWarning.textContent =
-            "(reálny výsledok – ❗ NIE VÁŠ TIP ❗)"
+            const resultWarning = document.createElement("small")
+            resultWarning.className = "result-warning"
+            resultWarning.textContent =
+                "(reálny výsledok – ❗ NIE VÁŠ TIP ❗)"
 
-        resultHeader.append(resultHeaderTitle, resultWarning)
-
-        firstHeaderRow.append(matchHeader, resultHeader)
+            resultHeader.append(resultHeaderTitle, resultWarning)
+            firstHeaderRow.appendChild(resultHeader)
+        }
 
         roundPlayers.forEach(player => {
             const playerHeader = document.createElement("th")
@@ -1379,6 +1809,7 @@ const renderRoundsTable = () => {
 
             if (isAdmin) {
                 const editButton = document.createElement("button")
+                editButton.type = "button"
                 editButton.textContent = "Upraviť"
 
                 editButton.addEventListener("click", async event => {
@@ -1402,6 +1833,7 @@ const renderRoundsTable = () => {
                 })
 
                 const deleteButton = document.createElement("button")
+                deleteButton.type = "button"
                 deleteButton.textContent = "Vymazať"
 
                 deleteButton.addEventListener("click", async event => {
@@ -1426,60 +1858,65 @@ const renderRoundsTable = () => {
                 matchCell.append(" ", editButton, " ", deleteButton)
             }
 
-            const resultCell = document.createElement("td")
-            resultCell.classList.add("sticky-result-column")
+            row.appendChild(matchCell)
 
-            const resultHome = document.createElement("input")
-            const resultAway = document.createElement("input")
+            if (showResults) {
+                const resultCell = document.createElement("td")
+                resultCell.classList.add("sticky-result-column")
 
-            resultHome.type = "number"
-            resultAway.type = "number"
-            resultHome.min = "0"
-            resultAway.min = "0"
-            resultHome.max = "99"
-            resultAway.max = "99"
-            resultHome.value = match.result_home ?? ""
-            resultAway.value = match.result_away ?? ""
-            const canEnterResult = Boolean(isAdmin || loggedPlayer)
-            resultHome.disabled = !canEnterResult
-            resultAway.disabled = !canEnterResult
+                const resultHome = document.createElement("input")
+                const resultAway = document.createElement("input")
 
-            const saveCurrentResult = () => {
-                saveResult(match.id, resultHome.value, resultAway.value)
+                resultHome.type = "number"
+                resultAway.type = "number"
+                resultHome.min = "0"
+                resultAway.min = "0"
+                resultHome.max = "99"
+                resultAway.max = "99"
+                resultHome.value = match.result_home ?? ""
+                resultAway.value = match.result_away ?? ""
+
+                const canEnterResult = Boolean(isAdmin || loggedPlayer)
+                resultHome.disabled = !canEnterResult
+                resultAway.disabled = !canEnterResult
+
+                const saveCurrentResult = () => {
+                    saveResult(match.id, resultHome.value, resultAway.value)
+                }
+
+                resultHome.addEventListener("change", saveCurrentResult)
+                resultAway.addEventListener("change", saveCurrentResult)
+
+                resultCell.append(resultHome, " : ", resultAway)
+
+                const hasSavedResult =
+                    match.result_home !== null
+                    && match.result_away !== null
+
+                if (isAdmin && hasSavedResult) {
+                    const clearResultButton = document.createElement("button")
+                    clearResultButton.type = "button"
+                    clearResultButton.className = "btn-clear-result"
+                    clearResultButton.textContent = "Vymazať výsledok"
+                    clearResultButton.title =
+                        "Nastaví výsledok zápasu späť na prázdny"
+
+                    clearResultButton.addEventListener("click", event => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        clearResult(match.id)
+                    })
+
+                    resultCell.appendChild(document.createElement("br"))
+                    resultCell.appendChild(clearResultButton)
+                }
+
+                row.appendChild(resultCell)
             }
-
-            resultHome.addEventListener("change", saveCurrentResult)
-            resultAway.addEventListener("change", saveCurrentResult)
-
-            resultCell.append(resultHome, " : ", resultAway)
-
-            const hasSavedResult =
-                match.result_home !== null
-                && match.result_away !== null
-
-            if (isAdmin && hasSavedResult) {
-                const clearResultButton = document.createElement("button")
-                clearResultButton.type = "button"
-                clearResultButton.className = "btn-clear-result"
-                clearResultButton.textContent = "Vymazať výsledok"
-                clearResultButton.title = "Nastaví výsledok zápasu späť na prázdny"
-
-                clearResultButton.addEventListener("click", event => {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    clearResult(match.id)
-                })
-
-                resultCell.appendChild(document.createElement("br"))
-                resultCell.appendChild(clearResultButton)
-            }
-
-            row.append(matchCell, resultCell)
 
             roundPlayers.forEach(player => {
                 const isOpened = Boolean(openedPlayers[player.id])
                 const tip = getTip(match, player.id)
-                const roundClosed = isRoundClosed(round)
                 const isMyTip = Number(loggedPlayer?.id) === Number(player.id)
 
                 if (!isOpened) {
@@ -1516,34 +1953,34 @@ const renderRoundsTable = () => {
                 inputAway.disabled = !canEdit
 
                 const saveStatus = document.createElement("small")
-                    saveStatus.className = "tip-save-status"
+                saveStatus.className = "tip-save-status"
 
-                    const saveCurrentTip = () => {
-                        if (
-                            inputHome.value === ""
-                            || inputAway.value === ""
-                        ) {
-                            saveStatus.textContent = ""
-                            return
-                        }
-
-                        saveTip(
-                            match.id,
-                            inputHome.value,
-                            inputAway.value,
-                            saveStatus
-                        )
+                const saveCurrentTip = () => {
+                    if (
+                        inputHome.value === ""
+                        || inputAway.value === ""
+                    ) {
+                        saveStatus.textContent = ""
+                        return
                     }
 
-inputHome.addEventListener("input", saveCurrentTip)
-inputAway.addEventListener("input", saveCurrentTip)
+                    saveTip(
+                        match.id,
+                        inputHome.value,
+                        inputAway.value,
+                        saveStatus
+                    )
+                }
 
-tipCell.append(inputHome, " : ", inputAway)
+                inputHome.addEventListener("input", saveCurrentTip)
+                inputAway.addEventListener("input", saveCurrentTip)
 
-if (isMyTip) {
-    tipCell.appendChild(document.createElement("br"))
-    tipCell.appendChild(saveStatus)
-}
+                tipCell.append(inputHome, " : ", inputAway)
+
+                if (isMyTip) {
+                    tipCell.appendChild(document.createElement("br"))
+                    tipCell.appendChild(saveStatus)
+                }
 
                 if (
                     roundClosed
@@ -1578,7 +2015,7 @@ if (isMyTip) {
 
         const totalLabel = document.createElement("td")
         totalLabel.textContent = "Body v kole"
-        totalLabel.colSpan = 2
+        totalLabel.colSpan = showResults ? 2 : 1
         totalLabel.className = "round-total-label"
         totalRow.appendChild(totalLabel)
 
@@ -1759,7 +2196,9 @@ const renderAdminPanel = () => {
 
 const renderRoundSummary = roundId => {
     const content = document.querySelector("#round-summary-content")
-    const roundIndex = rounds.findIndex(round => Number(round.id) === Number(roundId))
+    const roundIndex = rounds.findIndex(
+        round => Number(round.id) === Number(roundId)
+    )
 
     if (roundIndex < 0 || !isRoundClosed(rounds[roundIndex])) {
         content.hidden = true
@@ -1768,12 +2207,17 @@ const renderRoundSummary = roundId => {
     }
 
     const round = rounds[roundIndex]
-    const standings = getStandingsAfterRound(roundIndex)
+    const standings = getRoundStandings(roundIndex)
 
     content.innerHTML = ""
 
     const title = document.createElement("h2")
-    title.textContent = `${round.name} – výsledky po kole`
+    title.textContent = `${round.name} – poradie v kole`
+
+    const note = document.createElement("p")
+    note.className = "round-summary-note"
+    note.textContent =
+        "Poradie je podľa bodov získaných iba v tomto kole; pri rovnosti rozhoduje T-B1 a potom T-B2."
 
     const scroll = document.createElement("div")
     scroll.className = "table-scroll"
@@ -1784,7 +2228,14 @@ const renderRoundSummary = roundId => {
     const thead = document.createElement("thead")
     const headerRow = document.createElement("tr")
 
-    ;["Poradie po kole", "Meno", "Body v kole", "Celkovo po kole"].forEach(text => {
+    ;[
+        "Poradie v kole",
+        "Meno",
+        "Body v kole",
+        "T-B1",
+        "T-B2",
+        "Celkovo po kole"
+    ].forEach(text => {
         const th = document.createElement("th")
         th.textContent = text
         headerRow.appendChild(th)
@@ -1806,16 +2257,31 @@ const renderRoundSummary = roundId => {
         const roundPointsCell = document.createElement("td")
         roundPointsCell.textContent = String(player.roundPoints)
 
+        const trnavaCell = document.createElement("td")
+        trnavaCell.textContent = String(player.roundTrnavaPoints)
+        trnavaCell.title = "T-B1: body zo zápasov Trnavy v tomto kole"
+
+        const exactCell = document.createElement("td")
+        exactCell.textContent = String(player.roundExactTenPointTips)
+        exactCell.title = "T-B2: presné 10-bodové tipy v tomto kole"
+
         const cumulativeCell = document.createElement("td")
         cumulativeCell.textContent = String(player.cumulativePoints)
 
-        row.append(orderCell, nameCell, roundPointsCell, cumulativeCell)
+        row.append(
+            orderCell,
+            nameCell,
+            roundPointsCell,
+            trnavaCell,
+            exactCell,
+            cumulativeCell
+        )
         tbody.appendChild(row)
     })
 
     table.append(thead, tbody)
     scroll.appendChild(table)
-    content.append(title, scroll)
+    content.append(title, note, scroll)
     content.hidden = false
 }
 
@@ -1906,7 +2372,11 @@ const renderPositionChart = () => {
                 },
                 x: {
                     ticks: {
-                        color: "#cbd5e1"
+                        color: "#cbd5e1",
+                        autoSkip: true,
+                        maxTicksLimit: Math.min(closedRounds.length, 12),
+                        maxRotation: 0,
+                        minRotation: 0
                     },
                     grid: {
                         color: "rgba(148, 163, 184, 0.12)"
@@ -1992,7 +2462,11 @@ const renderPointsChart = () => {
                 },
                 x: {
                     ticks: {
-                        color: "#cbd5e1"
+                        color: "#cbd5e1",
+                        autoSkip: true,
+                        maxTicksLimit: Math.min(closedRounds.length, 12),
+                        maxRotation: 0,
+                        minRotation: 0
                     },
                     grid: {
                         color: "rgba(148, 163, 184, 0.12)"
@@ -2115,6 +2589,7 @@ const renderAll = () => {
     renderRoundsTable()
     renderAdminPanel()
     renderSeasonAnalysis()
+    updateNavigationState()
     updateRoundCountdowns()
 }
 
@@ -2166,16 +2641,21 @@ loginButton.addEventListener("click", async () => {
             return
         }
 
+        if (!player.session_token) {
+            throw new Error("Server nevytvoril prihlasovaciu reláciu.")
+        }
+
         loggedPlayer = {
             id: Number(player.id),
             name: player.name,
             color: player.color,
-            pin
+            authToken: player.session_token
         }
 
         isAdmin = false
         adminPinSession = null
         openedPlayers[loggedPlayer.id] = true
+        saveStoredPlayerSession(loggedPlayer)
 
         await refreshAllData()
     } catch (error) {
@@ -2210,15 +2690,75 @@ adminLoginButton.addEventListener("click", async () => {
 })
 
 logoutButton.addEventListener("click", async () => {
+    const playerSession = loggedPlayer
+
     loggedPlayer = null
     isAdmin = false
     adminPinSession = null
     pendingPlayers = []
+    clearStoredPlayerSession()
+
+    if (playerSession?.id && playerSession?.authToken) {
+        try {
+            await rpc("logout_player", {
+                p_player_id: playerSession.id,
+                p_session_token: playerSession.authToken
+            })
+        } catch (error) {
+            console.warn("Reláciu sa nepodarilo odvolať na serveri:", error)
+        }
+    }
 
     await refreshAllData()
 })
 
 refreshButton.addEventListener("click", refreshAllData)
+
+const navToggleButton = document.querySelector("#nav-toggle")
+const navLinks = document.querySelector("#nav-links")
+const lastRoundButton = document.querySelector("#btn-last-round")
+const currentTipButton = document.querySelector("#btn-current-tip")
+const currentTipFloatingButton = document.querySelector("#btn-current-tip-floating")
+
+const closeMobileNavigation = () => {
+    if (!navLinks || !navToggleButton) return
+
+    navLinks.classList.remove("nav-links-open")
+    navToggleButton.setAttribute("aria-expanded", "false")
+}
+
+navToggleButton?.addEventListener("click", () => {
+    const willOpen = !navLinks.classList.contains("nav-links-open")
+    navLinks.classList.toggle("nav-links-open", willOpen)
+    navToggleButton.setAttribute("aria-expanded", String(willOpen))
+})
+
+document.querySelectorAll("[data-scroll-target]").forEach(button => {
+    button.addEventListener("click", () => {
+        const target = document.querySelector(button.dataset.scrollTarget)
+        if (!target) return
+
+        closeMobileNavigation()
+        target.scrollIntoView({ behavior: "smooth", block: "start" })
+    })
+})
+
+lastRoundButton?.addEventListener("click", () => {
+    closeMobileNavigation()
+    const round = getLastClosedRound()
+    if (round) openAndScrollToRound(round.id)
+})
+
+currentTipButton?.addEventListener("click", () => {
+    closeMobileNavigation()
+    const round = getCurrentTipRound()
+    if (round) openAndScrollToRound(round.id)
+})
+
+currentTipFloatingButton?.addEventListener("click", () => {
+    const round = getCurrentTipRound()
+    if (round) openAndScrollToRound(round.id)
+})
 
 const positionChartButton = document.querySelector("#btn-position-chart")
 const pointsChartButton = document.querySelector("#btn-points-chart")
@@ -2256,42 +2796,33 @@ addRoundButton.addEventListener("click", async () => {
         return
     }
 
-    const nameInput = document.querySelector("#round-name")
-    const deadlineInput = document.querySelector("#round-deadline")
-
-    const name = nameInput.value.trim()
-    const deadline = deadlineInput.value
-
-    if (!name || !deadline) {
-        alert("Vyplň názov kola aj čas uzávierky.")
-        return
-    }
-
-    const deadlineIso = new Date(deadline).toISOString()
+    addRoundButton.classList.add("btn-add-round-active")
 
     try {
+        const roundData = await chooseNewRound()
+        if (!roundData) return
+
         if (isAdmin) {
             await rpc("add_round", {
                 p_admin_pin: adminPinSession,
-                p_name: name,
-                p_deadline: deadlineIso
+                p_name: roundData.name,
+                p_deadline: roundData.deadline
             })
         } else {
             await rpc("player_add_round", {
                 p_player_id: loggedPlayer.id,
-                p_pin: loggedPlayer.pin,
-                p_name: name,
-                p_deadline: deadlineIso
+                p_pin: loggedPlayer.authToken,
+                p_name: roundData.name,
+                p_deadline: roundData.deadline
             })
         }
-
-        nameInput.value = ""
-        deadlineInput.value = ""
 
         await refreshAllData()
     } catch (error) {
         console.error("Pridanie kola zlyhalo:", error)
         alert(getErrorMessage(error, "Kolo sa nepodarilo pridať."))
+    } finally {
+        addRoundButton.classList.remove("btn-add-round-active")
     }
 })
 
@@ -2394,6 +2925,11 @@ document.addEventListener("visibilitychange", () => {
 // =============================================================
 // 12. SPUSTENIE
 // =============================================================
-updateControlsVisibility()
-startCountdownTimer()
-refreshAllData()
+const startApp = async () => {
+    updateControlsVisibility()
+    startCountdownTimer()
+    await restoreStoredPlayerSession()
+    await refreshAllData()
+}
+
+startApp()

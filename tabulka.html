@@ -3,107 +3,137 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="stylesheet" href="./tabulka.css?v=13">
+    <link rel="stylesheet" href="./tabulka.css?v=15">
     <title>Tipovacia hra</title>
 </head>
 <body>
-    <h1>Tabuľka výsledkov</h1>
+    <nav class="app-navbar" aria-label="Hlavná navigácia">
+        <div class="navbar-main">
+            <button
+                id="nav-toggle"
+                class="nav-toggle"
+                type="button"
+                aria-expanded="false"
+                aria-controls="nav-links"
+                aria-label="Otvoriť navigáciu"
+            >☰</button>
 
-    <section class="account-controls" aria-label="Prihlásenie">
-        <button id="btn-admin-login">Admin prihlásenie</button>
-        <button id="btn-register">Registrovať sa</button>
-        <button id="btn-login">Prihlásiť sa</button>
-        <button id="btn-logout">Odhlásiť sa</button>
-        <button id="btn-refresh">Obnoviť údaje</button>
-        <p id="login-info">Nikto nie je prihlásený</p>
+            <div id="nav-links" class="nav-links">
+                <button type="button" data-scroll-target="#main-standings">Hlavná tabuľka</button>
+                <button type="button" data-scroll-target="#round-summary-section">Tabuľka kôl</button>
+                <button type="button" data-scroll-target="#statistics-section">Štatistiky</button>
+                <button type="button" data-scroll-target="#rounds-section">Kolá</button>
+                <button id="btn-last-round" type="button">Posledné kolo</button>
+                <button id="btn-current-tip" type="button">Aktuálne tipovanie</button>
+            </div>
+        </div>
+
+        <div class="nav-auth account-controls" aria-label="Prihlásenie">
+            <span id="login-info">Nikto nie je prihlásený</span>
+            <button id="btn-register" type="button">Registrovať sa</button>
+            <button id="btn-login" type="button">Prihlásiť sa</button>
+            <button id="btn-logout" type="button">Odhlásiť sa</button>
+        </div>
+    </nav>
+
+    <section class="utility-controls" aria-label="Pomocné ovládanie">
+        <button id="btn-admin-login" type="button">Admin prihlásenie</button>
+        <button id="btn-refresh" type="button">Obnoviť údaje</button>
     </section>
 
-    <div id="admin-panel"></div>
+    <section id="main-standings" class="page-section anchor-section">
+        <h1>Tabuľka výsledkov</h1>
 
-    <section id="admin-game-controls" aria-label="Správa hry">
-        <p class="permission-note">Kolá, zápasy a výsledky môže pridávať každý schválený hráč. Tipovanie sa automaticky uzavrie v čase uzávierky; admin ho môže uzavrieť aj skôr a meniť čas uzávierky.</p>
-        <input
-            type="text"
-            id="round-name"
-            placeholder="Názov kola"
-        >
+        <div id="admin-panel"></div>
 
-        <input
-            type="datetime-local"
-            id="round-deadline"
-            aria-label="Orientačný čas uzávierky"
-            title="Tento čas je iba orientačný a tipovanie automaticky neuzavrie."
-        >
+        <section id="admin-game-controls" aria-label="Správa hry">
+            <p class="permission-note">
+                Kolá, zápasy a výsledky môže pridávať každý schválený hráč.
+                Tipovanie sa automaticky uzavrie v čase uzávierky; admin ho môže
+                uzavrieť aj skôr a meniť čas uzávierky.
+            </p>
 
-        <p class="deadline-help">
-            V zadanom čase sa tipovanie automaticky uzavrie. Admin môže uzávierku
-            neskôr zmeniť alebo kolo uzavrieť skôr.
+            <button id="btn-round" class="btn-add-round" type="button">Pridať kolo</button>
+            <button id="btn-reset" type="button">Vymazať všetko</button>
+            <button id="btn-backup" type="button">Stiahnuť zálohu</button>
+            <button id="btn-restore" type="button">Nahrať zálohu</button>
+
+            <input
+                type="file"
+                id="backup-file"
+                accept=".json"
+                hidden
+            >
+        </section>
+
+        <div class="table-scroll">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Poradie</th>
+                        <th>Meno</th>
+                        <th>Body</th>
+                        <th title="T-B1: body získané v zápasoch Trnavy">T-B1<br><small>Trnava</small></th>
+                        <th title="T-B2: počet presných tipov za 10 bodov">T-B2<br><small>10 bodov</small></th>
+                    </tr>
+                </thead>
+                <tbody id="table-body"></tbody>
+            </table>
+        </div>
+
+        <p class="tie-breaker-note">
+            <strong>T-B1:</strong> body získané v zápasoch, ktorých názov obsahuje „Trnava“.
+            <strong>T-B2:</strong> počet presných tipov za 10 bodov.
+            Pri rovnosti celkových bodov rozhoduje najprv T-B1 a potom T-B2.
         </p>
-
-        <button id="btn-round">Pridať kolo</button>
-        <button id="btn-reset">Vymazať všetko</button>
-        <button id="btn-backup">Stiahnuť zálohu</button>
-        <button id="btn-restore">Nahrať zálohu</button>
-
-        <input
-            type="file"
-            id="backup-file"
-            accept=".json"
-            hidden
-        >
     </section>
 
-    <div class="table-scroll">
-        <table>
-            <thead>
-                <tr>
-                    <th>Poradie</th>
-                    <th>Meno</th>
-                    <th>Body</th>
-                    <th title="T-B1: body získané v zápasoch Trnavy">T-B1<br><small>Trnava</small></th>
-                    <th title="T-B2: počet presných tipov za 10 bodov">T-B2<br><small>10 bodov</small></th>
-                </tr>
-            </thead>
-            <tbody id="table-body"></tbody>
-        </table>
-    </div>
-
-    <section id="season-analysis" class="season-analysis" aria-label="Vývoj súťaže">
-        <div id="round-summary-buttons" class="round-summary-buttons"></div>
-
-        <div class="analysis-chart-buttons">
-            <button id="btn-position-chart" type="button">Graf vývoja poradia</button>
-            <button id="btn-points-chart" type="button">Graf vývoja bodov</button>
+    <section id="season-analysis" class="season-analysis page-section" aria-label="Vývoj súťaže">
+        <div id="round-summary-section" class="anchor-section analysis-section-block">
+            <h1>Tabuľka kôl</h1>
+            <div id="round-summary-buttons" class="round-summary-buttons"></div>
+            <div id="round-summary-content" class="round-summary-content" hidden></div>
         </div>
 
-        <div id="position-chart-panel" class="chart-panel" hidden>
-            <h2>Vývoj poradia po kolách</h2>
-            <div class="chart-wrapper">
-                <canvas id="position-chart"></canvas>
+        <div id="statistics-section" class="anchor-section analysis-section-block">
+            <h1>Štatistiky</h1>
+            <div class="analysis-chart-buttons">
+                <button id="btn-position-chart" type="button">Graf vývoja poradia</button>
+                <button id="btn-points-chart" type="button">Graf vývoja bodov</button>
+            </div>
+
+            <div id="position-chart-panel" class="chart-panel" hidden>
+                <h2>Vývoj poradia po kolách</h2>
+                <div class="chart-wrapper">
+                    <canvas id="position-chart"></canvas>
+                </div>
+            </div>
+
+            <div id="points-chart-panel" class="chart-panel" hidden>
+                <h2>Vývoj celkových bodov po kolách</h2>
+                <div class="chart-wrapper">
+                    <canvas id="points-chart"></canvas>
+                </div>
             </div>
         </div>
-
-        <div id="points-chart-panel" class="chart-panel" hidden>
-            <h2>Vývoj celkových bodov po kolách</h2>
-            <div class="chart-wrapper">
-                <canvas id="points-chart"></canvas>
-            </div>
-        </div>
-
-        <div id="round-summary-content" class="round-summary-content" hidden></div>
     </section>
 
-    <p class="tie-breaker-note">
-        <strong>T-B1:</strong> body získané v zápasoch, ktorých názov obsahuje „Trnava“.
-        <strong>T-B2:</strong> počet presných tipov za 10 bodov.
-        Pri rovnosti celkových bodov rozhoduje najprv T-B1 a potom T-B2.
-    </p>
+    <section id="rounds-section" class="page-section anchor-section">
+        <h1>Kolá</h1>
+        <div id="table-round"></div>
+    </section>
 
-    <h1>Tabuľka zápasov</h1>
-    <div id="table-round"></div>
+    <button
+        id="btn-current-tip-floating"
+        class="current-tip-floating"
+        type="button"
+        aria-label="Prejsť na aktuálne tipovanie"
+        title="Prejsť na aktuálne tipovanie"
+        hidden
+    >↓</button>
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
-    <script src="./tabulka.js?v=13"></script>
+    <script src="./tabulka.js?v=15"></script>
 </body>
 </html>
