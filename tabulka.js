@@ -28,6 +28,7 @@ let pointsChartInstance = null
 let serverTimeOffsetMs = 0
 let countdownIntervalId = null
 const countdownRefreshKeys = new Set()
+const tipSaveQueues = new Map()
 
 // Prednastavené tímy pre výber pri pridávaní zápasu.
 const TEAMS = [
@@ -391,6 +392,94 @@ const get1X2 = ({ home, away }) => {
     if (home > away) return 1
     if (home === away) return "X"
     return 2
+}
+
+const getMyTipProgress = round => {
+    const matches = round.matches || []
+
+    if (!loggedPlayer) {
+        return {
+            saved: 0,
+            total: matches.length
+        }
+    }
+
+    const saved = matches.filter(match => {
+        const tip = getTip(match, loggedPlayer.id)
+
+        return (
+            tip
+            && tip.home !== null
+            && tip.home !== undefined
+            && tip.away !== null
+            && tip.away !== undefined
+        )
+    }).length
+
+    return {
+        saved,
+        total: matches.length
+    }
+}
+
+const updateRoundTipProgress = round => {
+    if (!loggedPlayer) return
+
+    const element = document.querySelector(
+        `.tip-progress[data-round-id="${round.id}"]`
+    )
+
+    if (!element) return
+
+    const { saved, total } = getMyTipProgress(round)
+    const missing = total - saved
+
+    if (total > 0 && missing === 0) {
+        element.textContent = `✓ Natipované: ${saved} / ${total}`
+        element.classList.add("tip-progress-complete")
+    } else {
+        element.textContent =
+            `Natipované: ${saved} / ${total} • chýba ${missing}`
+
+        element.classList.remove("tip-progress-complete")
+    }
+}
+
+const updateLocalTip = (matchId, home, away) => {
+    if (!loggedPlayer) return
+
+    const round = rounds.find(round =>
+        (round.matches || []).some(
+            match => Number(match.id) === Number(matchId)
+        )
+    )
+
+    if (!round) return
+
+    const match = (round.matches || []).find(
+        match => Number(match.id) === Number(matchId)
+    )
+
+    if (!match) return
+
+    if (!Array.isArray(match.tips)) {
+        match.tips = []
+    }
+
+    const existingTip = getTip(match, loggedPlayer.id)
+
+    if (existingTip) {
+        existingTip.home = Number(home)
+        existingTip.away = Number(away)
+    } else {
+        match.tips.push({
+            player_id: Number(loggedPlayer.id),
+            home: Number(home),
+            away: Number(away)
+        })
+    }
+
+    updateRoundTipProgress(round)
 }
 
 const calculateMatchPoints = (result, tip) => {
@@ -828,7 +917,7 @@ const renderPlayersTable = () => {
 // =============================================================
 // 6. ULOŽENIE TIPU A VÝSLEDKU
 // =============================================================
-const saveTip = async (matchId, home, away) => {
+const saveTip = (matchId, home, away, statusElement = null) => {
     if (!loggedPlayer) {
         alert("Najprv sa musíš prihlásiť.")
         return
@@ -836,21 +925,65 @@ const saveTip = async (matchId, home, away) => {
 
     if (home === "" || away === "") return
 
-    try {
-        await rpc("save_tip", {
-            p_player_id: loggedPlayer.id,
-            p_pin: loggedPlayer.pin,
-            p_match_id: matchId,
-            p_home: Number(home),
-            p_away: Number(away)
+    if (statusElement) {
+        statusElement.textContent = "Ukladám…"
+        statusElement.className = "tip-save-status tip-saving"
+    }
+
+    const previousSave =
+        tipSaveQueues.get(matchId) || Promise.resolve()
+
+    const currentSave = previousSave
+        .catch(() => {})
+        .then(async () => {
+            try {
+                await rpc("save_tip", {
+                    p_player_id: loggedPlayer.id,
+                    p_pin: loggedPlayer.pin,
+                    p_match_id: matchId,
+                    p_home: Number(home),
+                    p_away: Number(away)
+                })
+
+                updateLocalTip(matchId, home, away)
+
+                if (tipSaveQueues.get(matchId) === currentSave) {
+                    if (statusElement) {
+                        statusElement.textContent = "✓ Uložené"
+                        statusElement.className =
+                            "tip-save-status tip-saved"
+                    }
+                }
+            } catch (error) {
+                console.error(
+                    "Tip sa nepodarilo uložiť:",
+                    error
+                )
+
+                if (tipSaveQueues.get(matchId) === currentSave) {
+                    if (statusElement) {
+                        statusElement.textContent = "⚠ Neuložené"
+                        statusElement.className =
+                            "tip-save-status tip-error"
+                    }
+                }
+
+                alert(
+                    getErrorMessage(
+                        error,
+                        "Tip sa nepodarilo uložiť."
+                    )
+                )
+            }
         })
 
-        await refreshAllData()
-    } catch (error) {
-        console.error("Tip sa nepodarilo uložiť:", error)
-        alert(getErrorMessage(error, "Tip sa nepodarilo uložiť."))
-        await refreshAllData()
-    }
+    tipSaveQueues.set(matchId, currentSave)
+
+    currentSave.then(() => {
+        if (tipSaveQueues.get(matchId) === currentSave) {
+            tipSaveQueues.delete(matchId)
+        }
+    })
 }
 
 
@@ -975,6 +1108,29 @@ const renderRoundsTable = () => {
         } else {
             countdownText.textContent =
                 "Uzávierka zatiaľ nie je nastavená."
+        }
+
+        const tipProgressText = document.createElement("p")
+        tipProgressText.className = "tip-progress"
+        tipProgressText.dataset.roundId = String(round.id)
+
+        if (loggedPlayer) {
+            const { saved, total } = getMyTipProgress(round)
+            const missing = total - saved
+
+            if (total > 0 && missing === 0) {
+                tipProgressText.textContent =
+                    `✓ Natipované: ${saved} / ${total}`
+
+                tipProgressText.classList.add(
+                    "tip-progress-complete"
+                )
+            } else {
+                tipProgressText.textContent =
+                    `Natipované: ${saved} / ${total} • chýba ${missing}`
+            }
+        } else {
+            tipProgressText.hidden = true
         }
 
         const toggleButton = document.createElement("button")
@@ -1359,14 +1515,35 @@ const renderRoundsTable = () => {
                 inputHome.disabled = !canEdit
                 inputAway.disabled = !canEdit
 
-                const saveCurrentTip = () => {
-                    saveTip(match.id, inputHome.value, inputAway.value)
-                }
+                const saveStatus = document.createElement("small")
+                    saveStatus.className = "tip-save-status"
 
-                inputHome.addEventListener("change", saveCurrentTip)
-                inputAway.addEventListener("change", saveCurrentTip)
+                    const saveCurrentTip = () => {
+                        if (
+                            inputHome.value === ""
+                            || inputAway.value === ""
+                        ) {
+                            saveStatus.textContent = ""
+                            return
+                        }
 
-                tipCell.append(inputHome, " : ", inputAway)
+                        saveTip(
+                            match.id,
+                            inputHome.value,
+                            inputAway.value,
+                            saveStatus
+                        )
+                    }
+
+inputHome.addEventListener("input", saveCurrentTip)
+inputAway.addEventListener("input", saveCurrentTip)
+
+tipCell.append(inputHome, " : ", inputAway)
+
+if (isMyTip) {
+    tipCell.appendChild(document.createElement("br"))
+    tipCell.appendChild(saveStatus)
+}
 
                 if (
                     roundClosed
@@ -1450,6 +1627,7 @@ const renderRoundsTable = () => {
             title,
             deadlineText,
             countdownText,
+            tipProgressText,
             roundControls,
             tableScroll
         )
